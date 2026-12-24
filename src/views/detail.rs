@@ -80,15 +80,19 @@ pub fn view<'a>(
         None => format_time(event.start_time, settings.use_24h_time),
     };
 
-    let notify_status = if !settings.notifications_enabled {
+    let notify_status = if !event.notify_enabled {
+        "Notifications muted for this event.".to_string()
+    } else if !settings.notifications_enabled {
         "Desktop notifications are turned off in Settings.".to_string()
+    } else if event.start_notified {
+        "Scheduled alarm sent.".to_string()
     } else if event.notified {
-        "Notification already sent.".to_string()
+        "Early heads-up sent • alarm set for start time.".to_string()
     } else if settings.event_lead_minutes == 0 {
-        "Alert set for event start time.".to_string()
+        "Alarm set for event start time.".to_string()
     } else {
         format!(
-            "Alert set for {} minutes before start.",
+            "Heads-up {} min before + alarm at start time.",
             settings.event_lead_minutes
         )
     };

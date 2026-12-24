@@ -16,9 +16,11 @@ use cosmic::Element;
 use cosmic::iced::border::Radius;
 use cosmic::iced::widget::{rich_text, span};
 use cosmic::iced::{Alignment, Background, Border, Color, Length};
-use cosmic::widget::{self, button, checkbox, column, container, icon, row, scrollable, text};
+use cosmic::widget::{
+    self, button, checkbox, column, container, icon, row, scrollable, text, text_input,
+};
 
-/// Builds the right-pane Selected Day Agenda panel.
+/// Builds the right-pane Selected Day Agenda panel (or global search results when searching).
 pub fn view<'a>(
     selected_date: NaiveDate,
     today: NaiveDate,
@@ -26,6 +28,9 @@ pub fn view<'a>(
     calendars: &'a [CalendarAccount],
     events: &'a [Event],
     reminders: &'a [Reminder],
+    search_query: &'a str,
+    search_events: &'a [Event],
+    search_reminders: &'a [Reminder],
 ) -> Element<'a, Message> {
     let day_subtitle = if selected_date == today {
         format!("Today • {}", selected_date.format("%A"))
@@ -54,8 +59,72 @@ pub fn view<'a>(
                 .padding([8, 16]),
         );
 
-    // Body: empty state or Events + Reminders sections.
-    let body: Element<'a, Message> = if events.is_empty() && reminders.is_empty() {
+    // Compact global search bar across all dates.
+    let mut search_bar = row::with_capacity(2)
+        .spacing(6)
+        .align_y(Alignment::Center)
+        .push(
+            text_input("Search all events & reminders...", search_query)
+                .on_input(Message::SearchQueryChanged)
+                .padding([7, 12]),
+        );
+    if !search_query.trim().is_empty() {
+        search_bar = search_bar.push(
+            button::icon(icon::from_name("edit-clear-symbolic"))
+                .extra_small()
+                .on_press(Message::ClearSearch)
+                .tooltip("Clear search"),
+        );
+    }
+
+    let is_searching = !search_query.trim().is_empty();
+
+    // Body: global search results, empty state, or Events + Reminders sections.
+    let body: Element<'a, Message> = if is_searching {
+        if search_events.is_empty() && search_reminders.is_empty() {
+            container(
+                column::with_capacity(2)
+                    .align_x(Alignment::Center)
+                    .spacing(6)
+                    .push(text::heading("No matches found"))
+                    .push(
+                        text::caption(format!("No events or reminders match \"{}\".", search_query.trim()))
+                            .class(cosmic::theme::Text::Custom(muted_text)),
+                    ),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center)
+            .padding(24)
+            .into()
+        } else {
+            let mut list = column::with_capacity(4).spacing(16).width(Length::Fill);
+
+            if !search_events.is_empty() {
+                let mut section = column::with_capacity(search_events.len() + 1).spacing(8);
+                section = section.push(section_header("MATCHING EVENTS", search_events.len()));
+                for event in search_events {
+                    section = section.push(search_event_row(event, use_24h_time));
+                }
+                list = list.push(section);
+            }
+
+            if !search_reminders.is_empty() {
+                let mut section = column::with_capacity(search_reminders.len() + 1).spacing(8);
+                section =
+                    section.push(section_header("MATCHING REMINDERS", search_reminders.len()));
+                for reminder in search_reminders {
+                    section = section.push(search_reminder_row(reminder, use_24h_time));
+                }
+                list = list.push(section);
+            }
+
+            scrollable(container(list).padding([4, 2]))
+                .height(Length::Fill)
+                .into()
+        }
+    } else if events.is_empty() && reminders.is_empty() {
         container(
             column::with_capacity(3)
                 .align_x(Alignment::Center)
@@ -106,10 +175,11 @@ pub fn view<'a>(
         scrollable(container(list).padding([4, 2])).height(Length::Fill).into()
     };
 
-    let panel_content = column::with_capacity(3)
-        .spacing(16)
+    let panel_content = column::with_capacity(4)
+        .spacing(14)
         .height(Length::Fill)
         .push(header)
+        .push(search_bar)
         .push(widget::divider::horizontal::light())
         .push(body);
 
@@ -379,6 +449,95 @@ fn transparent_row_button() -> cosmic::theme::Button {
         hovered: Box::new(move |_, theme| style_fn(theme, true)),
         pressed: Box::new(move |_, theme| style_fn(theme, true)),
     }
+}
+
+fn search_event_row<'a>(event: &'a Event, use_24h_time: bool) -> Element<'a, Message> {
+    let accent = tag_color(event.tag);
+    let when = format!(
+        "{} • {}",
+        event.date.format("%b %-d, %Y"),
+        format_time(event.start_time, use_24h_time)
+    );
+    let content = row::with_capacity(2)
+        .spacing(10)
+        .align_y(Alignment::Center)
+        .push(
+            container(widget::space().width(4.0).height(28.0)).class(
+                cosmic::theme::Container::custom(move |_| {
+                    cosmic::iced::widget::container::Style {
+                        background: Some(Background::Color(accent)),
+                        border: Border {
+                            radius: Radius::from(4.0),
+                            width: 0.0,
+                            color: Color::TRANSPARENT,
+                        },
+                        ..Default::default()
+                    }
+                }),
+            ),
+        )
+        .push(
+            column::with_capacity(2)
+                .spacing(2)
+                .width(Length::Fill)
+                .push(text::heading(&event.title))
+                .push(text::caption(when).class(cosmic::theme::Text::Custom(muted_text))),
+        );
+
+    container(
+        button::custom(content)
+            .on_press(Message::JumpToEvent {
+                date: event.date,
+                id: event.id,
+            })
+            .width(Length::Fill)
+            .padding(0)
+            .class(transparent_row_button()),
+    )
+    .padding([10, 12])
+    .width(Length::Fill)
+    .class(cosmic::theme::Container::custom(item_card_style))
+    .into()
+}
+
+fn search_reminder_row<'a>(reminder: &'a Reminder, use_24h_time: bool) -> Element<'a, Message> {
+    let when = match reminder.due_time {
+        Some(t) => format!(
+            "{} • Due {}",
+            reminder.due_date.format("%b %-d, %Y"),
+            format_time(t, use_24h_time)
+        ),
+        None => reminder.due_date.format("%b %-d, %Y").to_string(),
+    };
+
+    let title = rich_text([span::<(), _>(reminder.title.as_str()).strikethrough(reminder.completed)])
+        .size(14)
+        .class(cosmic::theme::Text::Custom(if reminder.completed {
+            done_text
+        } else {
+            normal_text
+        }));
+
+    let content = column::with_capacity(2)
+        .spacing(2)
+        .width(Length::Fill)
+        .push(title)
+        .push(text::caption(when).class(cosmic::theme::Text::Custom(muted_text)));
+
+    container(
+        button::custom(content)
+            .on_press(Message::JumpToReminder {
+                date: reminder.due_date,
+                id: reminder.id,
+            })
+            .width(Length::Fill)
+            .padding(0)
+            .class(transparent_row_button()),
+    )
+    .padding([10, 12])
+    .width(Length::Fill)
+    .class(cosmic::theme::Container::custom(item_card_style))
+    .into()
 }
 
 fn item_card_style(theme: &cosmic::Theme) -> cosmic::iced::widget::container::Style {

@@ -17,7 +17,8 @@ use crate::views::settings::AccountFormState;
 use crate::views::{self, month};
 use chrono::{Datelike, Local, NaiveDate};
 use cosmic::app::{Core, Task};
-use cosmic::iced::{Length, Subscription};
+use cosmic::iced::keyboard::{self, Key};
+use cosmic::iced::{Event as IcedEvent, Length, Subscription, event};
 use cosmic::widget::{button, container, icon, row};
 use cosmic::{Application, ApplicationExt, Element};
 use std::collections::HashMap;
@@ -34,6 +35,12 @@ pub enum Message {
     NextMonth,
     GoToday,
     SelectDate(NaiveDate),
+
+    // Global search across all dates
+    SearchQueryChanged(String),
+    ClearSearch,
+    JumpToEvent { date: NaiveDate, id: i64 },
+    JumpToReminder { date: NaiveDate, id: i64 },
 
     // Viewing saved event details & opening the create / edit dialog
     OpenEventDetail(i64),
@@ -52,6 +59,7 @@ pub enum Message {
     EditorEndTimeChanged(String),
     EditorNotesChanged(String),
     EditorTagChanged(EventTag),
+    EditorNotifyToggled(bool),
 
     // Database mutations
     SaveEditor,
@@ -83,8 +91,9 @@ pub enum Message {
     Toggle24hTime(bool),
     ToggleWeekStartsMonday(bool),
     TestNotification,
+    ExportIcs,
 
-    // Periodic 30-second timer for desktop notifications, alarms & midnight rollover
+    // Periodic 5-second timer for accurate desktop notifications, alarms & midnight rollover
     NotificationTick,
 }
 
@@ -97,6 +106,10 @@ pub struct ChronoApp {
     show_settings: bool,
     account_form: Option<AccountFormState>,
     test_feedback: Option<String>,
+    export_feedback: Option<String>,
+    search_query: String,
+    search_events: Vec<Event>,
+    search_reminders: Vec<Reminder>,
     today: NaiveDate,
     displayed_year: i32,
     displayed_month: u32,
@@ -155,13 +168,36 @@ impl ChronoApp {
                 eprintln!("Failed to load reminders: {err}");
                 Vec::new()
             });
+
+        self.refresh_search();
     }
 
-    /// Runs the upcoming-event / due-reminder check right now.
-    fn run_notification_check(&self) {
+    /// Re-runs cross-date search when the search query is non-empty.
+    fn refresh_search(&mut self) {
+        if self.search_query.trim().is_empty() {
+            self.search_events.clear();
+            self.search_reminders.clear();
+            return;
+        }
+        self.search_events = self
+            .db
+            .search_events(&self.search_query)
+            .unwrap_or_default();
+        self.search_reminders = self
+            .db
+            .search_reminders(&self.search_query)
+            .unwrap_or_default();
+    }
+
+    /// Runs the upcoming-event / due-reminder check right now. Returns how many alerts fired.
+    fn run_notification_check(&self) -> usize {
         let now = Local::now().naive_local();
-        if let Err(err) = notifications::check_and_notify(&self.db, now, &self.settings) {
-            eprintln!("Notification check failed: {err}");
+        match notifications::check_and_notify(&self.db, now, &self.settings) {
+            Ok(sent) => sent,
+            Err(err) => {
+                eprintln!("Notification check failed: {err}");
+                0
+            }
         }
     }
 
@@ -205,6 +241,10 @@ impl Application for ChronoApp {
             show_settings: false,
             account_form: None,
             test_feedback: None,
+            export_feedback: None,
+            search_query: String::new(),
+            search_events: Vec::new(),
+            search_reminders: Vec::new(),
             today,
             displayed_year: today.year(),
             displayed_month: today.month(),
@@ -254,13 +294,14 @@ impl Application for ChronoApp {
                 &self.calendars,
                 self.account_form.as_ref(),
                 self.test_feedback.as_deref(),
+                self.export_feedback.as_deref(),
             ))
         } else {
             None
         }
     }
 
-    /// Closes whichever dialog is open when the user presses Escape.
+    /// Closes whichever dialog is open (or clears active search) on Escape.
     fn on_escape(&mut self) -> Task<Self::Message> {
         if self.editor.is_some() {
             self.editor = None;
@@ -271,13 +312,35 @@ impl Application for ChronoApp {
         } else if self.show_settings {
             self.show_settings = false;
             self.test_feedback = None;
+            self.export_feedback = None;
+        } else if !self.search_query.is_empty() {
+            self.search_query.clear();
+            self.refresh_search();
         }
         Task::none()
     }
 
-    /// Fires a `NotificationTick` every 30 seconds in the background.
+    /// Fires a `NotificationTick` every 5 seconds for crisp on-time alarms,
+    /// plus listens for global shortcuts (`Ctrl+N`, `Ctrl+T`, `Ctrl+,`).
     fn subscription(&self) -> Subscription<Self::Message> {
-        cosmic::iced::time::every(Duration::from_secs(30)).map(|_| Message::NotificationTick)
+        let timer =
+            cosmic::iced::time::every(Duration::from_secs(5)).map(|_| Message::NotificationTick);
+
+        let shortcuts = event::listen_with(|evt, _status, _id| match evt {
+            IcedEvent::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. })
+                if modifiers.control() && !modifiers.alt() =>
+            {
+                match key.as_ref() {
+                    Key::Character("n") | Key::Character("N") => Some(Message::OpenCreateDialog),
+                    Key::Character("t") | Key::Character("T") => Some(Message::GoToday),
+                    Key::Character(",") => Some(Message::OpenSettings),
+                    _ => None,
+                }
+            }
+            _ => None,
+        });
+
+        Subscription::batch([timer, shortcuts])
     }
 
     fn update(&mut self, message: Self::Message) -> Task<Self::Message> {
@@ -314,6 +377,30 @@ impl Application for ChronoApp {
                 self.reload_data();
             }
 
+            Message::SearchQueryChanged(query) => {
+                self.search_query = query;
+                self.refresh_search();
+            }
+            Message::ClearSearch => {
+                self.search_query.clear();
+                self.refresh_search();
+            }
+            Message::JumpToEvent { date, id } => {
+                self.selected_date = date;
+                self.displayed_year = date.year();
+                self.displayed_month = date.month();
+                self.reload_data();
+                self.detail_event_id = Some(id);
+            }
+            Message::JumpToReminder { date, id } => {
+                self.selected_date = date;
+                self.displayed_year = date.year();
+                self.displayed_month = date.month();
+                self.reload_data();
+                if let Some(reminder) = self.day_reminders.iter().find(|r| r.id == id) {
+                    self.editor = Some(EditorState::from_reminder(reminder));
+                }
+            }
             Message::OpenEventDetail(id) => {
                 self.editor = None;
                 self.show_settings = false;
@@ -396,18 +483,25 @@ impl Application for ChronoApp {
                     editor.tag = tag;
                 }
             }
+            Message::EditorNotifyToggled(enabled) => {
+                if let Some(editor) = self.editor.as_mut() {
+                    editor.notify_enabled = enabled;
+                }
+            }
 
             Message::SaveEditor => {
                 let Some(editor) = self.editor.clone() else {
                     return Task::none();
                 };
+                let now = Local::now().naive_local();
+                let lead_minutes = self.settings.event_lead_minutes;
 
                 let result = match editor.kind {
                     ItemKind::Event => editor.validate_event().and_then(|new_event| {
                         let target_date = new_event.date;
                         match editor.editing_id {
-                            Some(id) => self.db.update_event(id, &new_event),
-                            None => self.db.add_event(&new_event).map(|_| ()),
+                            Some(id) => self.db.update_event(id, &new_event, now, lead_minutes),
+                            None => self.db.add_event(&new_event, now, lead_minutes).map(|_| ()),
                         }
                         .map(|_| target_date)
                     }),
@@ -428,7 +522,8 @@ impl Application for ChronoApp {
                         self.displayed_year = target_date.year();
                         self.displayed_month = target_date.month();
                         self.reload_data();
-                        self.run_notification_check();
+                        // Do NOT fire an immediate notification on Save; the 5-second background
+                        // timer will trigger alerts precisely when the scheduled time arrives.
                     }
                     Err(err_msg) => {
                         if let Some(active) = self.editor.as_mut() {
@@ -479,12 +574,14 @@ impl Application for ChronoApp {
                 self.detail_event_id = None;
                 self.account_form = None;
                 self.test_feedback = None;
+                self.export_feedback = None;
                 self.show_settings = true;
             }
             Message::CloseSettings => {
                 self.show_settings = false;
                 self.account_form = None;
                 self.test_feedback = None;
+                self.export_feedback = None;
             }
             Message::ThemeChanged(pref) => {
                 self.settings.theme = pref;
@@ -614,6 +711,12 @@ impl Application for ChronoApp {
                     Err(err) => err,
                 });
             }
+            Message::ExportIcs => {
+                self.export_feedback = Some(match notifications::export_ics(&self.db) {
+                    Ok(path) => format!("Exported to {}", path.display()),
+                    Err(err) => err,
+                });
+            }
 
             Message::NotificationTick => {
                 // Keep "Today" accurate if the app remains open past midnight.
@@ -621,7 +724,10 @@ impl Application for ChronoApp {
                 if now_date != self.today {
                     self.today = now_date;
                 }
-                self.run_notification_check();
+                if self.run_notification_check() > 0 {
+                    // Refresh cached event/reminder notification status live.
+                    self.reload_data();
+                }
             }
         }
 
@@ -647,6 +753,9 @@ impl Application for ChronoApp {
             &self.calendars,
             &self.day_events,
             &self.day_reminders,
+            &self.search_query,
+            &self.search_events,
+            &self.search_reminders,
         );
 
         container(

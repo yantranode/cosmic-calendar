@@ -24,7 +24,10 @@
 - **Event Detail & CRUD Modals** — Click any saved event to view its full details (date, time range, tag, calendar account, location/notes, and alert status), or create, edit, and delete events and reminders from a centered COSMIC dialog.
 - **Local Calendar Accounts** — Create multiple offline calendar accounts with custom names, optional labels/emails, and color presets; toggle visibility from Settings or quick filter pills beneath the calendar grid.
 - **Live Theme Switcher** — Switch instantly between **System**, **Light**, and **Dark** themes inside Settings without restarting.
-- **Desktop Notifications & Alarms** — Background timer checks every 30 seconds while the app is running and dispatches native Linux pop-ups via `notify-rust` (`zbus`) plus optional PipeWire alarm sounds (`pw-play` / `paplay`). Includes configurable lead times (`At start time` through `1 hour before`), persistent critical alarms, sound preview, and a **Test Notification & Alarm** button.
+- **Two-Stage Desktop Notifications & Alarms** — Background timer checks every 5 seconds while the app is running and fires (1) an early heads-up at your configured lead time (`5`–`60` min before) plus (2) a crisp on-time **Starting now** alarm at the event's scheduled start time—without spamming right after you click Save. Includes optional PipeWire alarm sounds (`pw-play` / `paplay` / `aplay`), persistent critical alarms, per-event/reminder mute checkboxes, sound preview, and a **Test Notification & Alarm** button.
+- **Global Search** — Search instantly across all dates by event title, location/notes, or reminder title directly from the agenda pane and jump straight to the matching item.
+- **Keyboard Shortcuts** — `Ctrl+N` to add a new event or reminder, `Ctrl+T` to jump to Today, `Ctrl+,` to open Settings, and `Esc` to close dialogs or clear search.
+- **`.ics` Backup Export** — Export all saved events (`VEVENT`) and reminders (`VTODO`) to a standard RFC 5545 `.ics` file from Settings.
 - **12-Hour / 24-Hour Time** — Toggle time display across the agenda and notifications.
 - **Zero Cloud Dependency** — Runs 100% offline with bundled SQLite (`rusqlite`).
 

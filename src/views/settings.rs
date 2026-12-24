@@ -53,6 +53,7 @@ pub fn view<'a>(
     calendars: &'a [CalendarAccount],
     account_form: Option<&'a AccountFormState>,
     test_feedback: Option<&'a str>,
+    export_feedback: Option<&'a str>,
 ) -> Element<'a, Message> {
     // 1. Appearance / Theme section
     let mut theme_buttons = row::with_capacity(ThemePreference::ALL.len()).spacing(8);
@@ -139,7 +140,7 @@ pub fn view<'a>(
         .push(section_heading("NOTIFICATIONS & ALARM"))
         .push(toggle_row(
             "Event desktop notifications",
-            "Show a pop-up notification before scheduled events",
+            "Early heads-up before events plus an alarm right at start time",
             settings.notifications_enabled,
             Message::ToggleNotificationsEnabled,
         ))
@@ -228,21 +229,37 @@ pub fn view<'a>(
             Message::ToggleWeekStartsMonday,
         ));
 
+    let mut export_row = row::with_capacity(2)
+        .spacing(12)
+        .align_y(Alignment::Center)
+        .push(
+            button::standard("Export .ics Backup")
+                .on_press(Message::ExportIcs)
+                .padding([7, 14]),
+        );
+    if let Some(feedback) = export_feedback {
+        export_row = export_row.push(text::caption(feedback).class(cosmic::theme::Text::Accent));
+    }
+
     let db_path = Database::default_db_path();
-    let footer_note = column::with_capacity(2)
+    let footer_note = column::with_capacity(3)
         .spacing(4)
         .push(
             text::caption(
-                "Notifications and alarms fire while ChronoCOSMIC is running (open or minimized).",
+                "Notifications and alarms fire while ChronoCOSMIC is running (open or minimized). Shortcuts: Ctrl+N new, Ctrl+T today, Ctrl+, settings.",
             )
             .class(cosmic::theme::Text::Custom(muted_text)),
         )
         .push(
             text::caption(format!("Local database: {}", db_path.display()))
                 .class(cosmic::theme::Text::Custom(muted_text)),
+        )
+        .push(
+            text::caption(format!("ChronoCOSMIC v{}", env!("CARGO_PKG_VERSION")))
+                .class(cosmic::theme::Text::Custom(muted_text)),
         );
 
-    let inner = column::with_capacity(10)
+    let inner = column::with_capacity(11)
         .spacing(16)
         .width(Length::Fill)
         .push(appearance_section)
@@ -254,6 +271,7 @@ pub fn view<'a>(
         .push(widget::divider::horizontal::light())
         .push(display_section)
         .push(widget::divider::horizontal::light())
+        .push(export_row)
         .push(footer_note);
 
     let body = container(scrollable(container(inner).padding([0, 6])))

@@ -11,7 +11,7 @@ use chrono::{NaiveDate, NaiveTime};
 use cosmic::Element;
 use cosmic::iced::border::Radius;
 use cosmic::iced::{Alignment, Background, Border, Color, Length};
-use cosmic::widget::{button, column, container, dialog, dropdown, row, text, text_input};
+use cosmic::widget::{button, checkbox, column, container, dialog, dropdown, row, text, text_input};
 
 /// Whether the editor form is currently working with an Event or a Reminder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +33,7 @@ pub struct EditorState {
     pub end_time_text: String,
     pub location_notes: String,
     pub tag: EventTag,
+    pub notify_enabled: bool,
     pub error: Option<String>,
 }
 
@@ -49,6 +50,7 @@ impl EditorState {
             end_time_text: "10:00".to_string(),
             location_notes: String::new(),
             tag: EventTag::Work,
+            notify_enabled: true,
             error: None,
         }
     }
@@ -68,6 +70,7 @@ impl EditorState {
                 .unwrap_or_default(),
             location_notes: event.location_notes.clone().unwrap_or_default(),
             tag: event.tag,
+            notify_enabled: event.notify_enabled,
             error: None,
         }
     }
@@ -87,6 +90,7 @@ impl EditorState {
             end_time_text: String::new(),
             location_notes: String::new(),
             tag: EventTag::Personal,
+            notify_enabled: reminder.notify_enabled,
             error: None,
         }
     }
@@ -125,6 +129,7 @@ impl EditorState {
                 Some(notes.to_string())
             },
             tag: self.tag,
+            notify_enabled: self.notify_enabled,
         })
     }
 
@@ -148,6 +153,7 @@ impl EditorState {
             title: title.to_string(),
             due_date,
             due_time,
+            notify_enabled: self.notify_enabled,
         })
     }
 }
@@ -264,6 +270,23 @@ pub fn view<'a>(
             .width(Length::Fill),
         ));
     }
+
+    // Per-item notification & alarm toggle.
+    form = form.push(
+        row::with_capacity(2)
+            .spacing(10)
+            .align_y(Alignment::Center)
+            .push(
+                checkbox(state.notify_enabled)
+                    .size(18)
+                    .on_toggle(Message::EditorNotifyToggled),
+            )
+            .push(text::body(if state.kind == ItemKind::Event {
+                "Enable desktop notification & alarm for this event"
+            } else {
+                "Notify when this reminder is due"
+            })),
+    );
 
     // Inline validation error (if any).
     if let Some(ref err) = state.error {

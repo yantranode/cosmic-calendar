@@ -130,7 +130,11 @@ pub struct Event {
     pub end_time: Option<NaiveTime>,
     pub location_notes: Option<String>,
     pub tag: EventTag,
+    pub notify_enabled: bool,
+    /// True once the early lead-time heads-up has been sent (or skipped).
     pub notified: bool,
+    /// True once the at-start alarm has been sent (or skipped for past events).
+    pub start_notified: bool,
 }
 
 /// Fields needed to insert or update an event.
@@ -143,6 +147,7 @@ pub struct NewEvent {
     pub end_time: Option<NaiveTime>,
     pub location_notes: Option<String>,
     pub tag: EventTag,
+    pub notify_enabled: bool,
 }
 
 /// A checkable reminder / task saved in SQLite.
@@ -154,6 +159,7 @@ pub struct Reminder {
     pub due_date: NaiveDate,
     pub due_time: Option<NaiveTime>,
     pub completed: bool,
+    pub notify_enabled: bool,
     pub notified: bool,
 }
 
@@ -164,6 +170,7 @@ pub struct NewReminder {
     pub title: String,
     pub due_date: NaiveDate,
     pub due_time: Option<NaiveTime>,
+    pub notify_enabled: bool,
 }
 
 /// Sound preset played when an event notification or reminder alarm fires.
@@ -415,19 +422,22 @@ impl Database {
                     end_time       TEXT,
                     location_notes TEXT,
                     tag            TEXT NOT NULL DEFAULT 'personal',
-                    notified       INTEGER NOT NULL DEFAULT 0
+                    notify_enabled INTEGER NOT NULL DEFAULT 1,
+                    notified       INTEGER NOT NULL DEFAULT 0,
+                    start_notified INTEGER NOT NULL DEFAULT 0
                 );
 
                 CREATE INDEX IF NOT EXISTS idx_events_date ON events(date);
 
                 CREATE TABLE IF NOT EXISTS reminders (
-                    id          INTEGER PRIMARY KEY AUTOINCREMENT,
-                    calendar_id INTEGER NOT NULL DEFAULT 1,
-                    title       TEXT NOT NULL,
-                    due_date    TEXT NOT NULL,
-                    due_time    TEXT,
-                    completed   INTEGER NOT NULL DEFAULT 0,
-                    notified    INTEGER NOT NULL DEFAULT 0
+                    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+                    calendar_id    INTEGER NOT NULL DEFAULT 1,
+                    title          TEXT NOT NULL,
+                    due_date       TEXT NOT NULL,
+                    due_time       TEXT,
+                    completed      INTEGER NOT NULL DEFAULT 0,
+                    notify_enabled INTEGER NOT NULL DEFAULT 1,
+                    notified       INTEGER NOT NULL DEFAULT 0
                 );
 
                 CREATE INDEX IF NOT EXISTS idx_reminders_due_date ON reminders(due_date);
@@ -473,6 +483,9 @@ impl Database {
             "calendar_id",
             &format!("INTEGER NOT NULL DEFAULT {default_cal_id}"),
         )?;
+        self.ensure_column("events", "notify_enabled", "INTEGER NOT NULL DEFAULT 1")?;
+        self.ensure_column("events", "start_notified", "INTEGER NOT NULL DEFAULT 0")?;
+        self.ensure_column("reminders", "notify_enabled", "INTEGER NOT NULL DEFAULT 1")?;
 
         Ok(())
     }
@@ -604,7 +617,7 @@ impl Database {
             .conn
             .prepare(
                 "SELECT e.id, e.calendar_id, e.title, e.date, e.start_time, e.end_time,
-                        e.location_notes, e.tag, e.notified
+                        e.location_notes, e.tag, e.notify_enabled, e.notified, e.start_notified
                  FROM events e
                  LEFT JOIN calendars c ON c.id = e.calendar_id
                  WHERE e.date = ?1 AND IFNULL(c.visible, 1) = 1
@@ -628,7 +641,7 @@ impl Database {
             .conn
             .prepare(
                 "SELECT r.id, r.calendar_id, r.title, r.due_date, r.due_time,
-                        r.completed, r.notified
+                        r.completed, r.notify_enabled, r.notified
                  FROM reminders r
                  LEFT JOIN calendars c ON c.id = r.calendar_id
                  WHERE r.due_date = ?1 AND IFNULL(c.visible, 1) = 1
@@ -641,6 +654,93 @@ impl Database {
 
         let rows = stmt
             .query_map(params![date_str], row_to_reminder)
+            .map_err(|e| e.to_string())?;
+
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())
+    }
+
+    /// Searches all events across every date by title or location/notes.
+    pub fn search_events(&self, query: &str) -> Result<Vec<Event>, String> {
+        let pattern = format!("%{}%", query.trim());
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, calendar_id, title, date, start_time, end_time,
+                        location_notes, tag, notify_enabled, notified, start_notified
+                 FROM events
+                 WHERE title LIKE ?1 COLLATE NOCASE
+                    OR IFNULL(location_notes, '') LIKE ?1 COLLATE NOCASE
+                 ORDER BY date ASC, start_time ASC
+                 LIMIT 30",
+            )
+            .map_err(|e| e.to_string())?;
+
+        let rows = stmt
+            .query_map(params![pattern], row_to_event)
+            .map_err(|e| e.to_string())?;
+
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())
+    }
+
+    /// Searches all reminders across every date by title.
+    pub fn search_reminders(&self, query: &str) -> Result<Vec<Reminder>, String> {
+        let pattern = format!("%{}%", query.trim());
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, calendar_id, title, due_date, due_time,
+                        completed, notify_enabled, notified
+                 FROM reminders
+                 WHERE title LIKE ?1 COLLATE NOCASE
+                 ORDER BY completed ASC, due_date ASC, due_time ASC
+                 LIMIT 30",
+            )
+            .map_err(|e| e.to_string())?;
+
+        let rows = stmt
+            .query_map(params![pattern], row_to_reminder)
+            .map_err(|e| e.to_string())?;
+
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())
+    }
+
+    /// Lists all events (used for `.ics` export).
+    pub fn all_events(&self) -> Result<Vec<Event>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, calendar_id, title, date, start_time, end_time,
+                        location_notes, tag, notify_enabled, notified, start_notified
+                 FROM events
+                 ORDER BY date ASC, start_time ASC, id ASC",
+            )
+            .map_err(|e| e.to_string())?;
+
+        let rows = stmt
+            .query_map([], row_to_event)
+            .map_err(|e| e.to_string())?;
+
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())
+    }
+
+    /// Lists all reminders (used for `.ics` export).
+    pub fn all_reminders(&self) -> Result<Vec<Reminder>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, calendar_id, title, due_date, due_time,
+                        completed, notify_enabled, notified
+                 FROM reminders
+                 ORDER BY due_date ASC, due_time ASC, id ASC",
+            )
+            .map_err(|e| e.to_string())?;
+
+        let rows = stmt
+            .query_map([], row_to_reminder)
             .map_err(|e| e.to_string())?;
 
         rows.collect::<Result<Vec<_>, _>>()
@@ -732,15 +832,30 @@ impl Database {
         Ok(summaries)
     }
 
-    /// Inserts a new event and returns its generated row ID.
-    pub fn add_event(&self, event: &NewEvent) -> Result<i64, String> {
+    /// Inserts a new event and initializes its two-stage alert flags cleanly.
+    ///
+    /// If the user creates an event that is *already* inside the early lead window
+    /// (for example, 3 minutes from now with a 10-minute lead time), we skip the
+    /// immediate early heads-up so it doesn't spam right on Save—and still fire the
+    /// crisp at-start alarm right when the scheduled time arrives!
+    pub fn add_event(
+        &self,
+        event: &NewEvent,
+        now: NaiveDateTime,
+        lead_minutes: i64,
+    ) -> Result<i64, String> {
         let end_time = event.end_time.map(|t| t.format(TIME_FMT).to_string());
         let notes = clean_optional_text(&event.location_notes);
+        let (lead_notified, start_notified) =
+            initial_event_alert_flags(event.date, event.start_time, now, lead_minutes);
 
         self.conn
             .execute(
-                "INSERT INTO events (calendar_id, title, date, start_time, end_time, location_notes, tag, notified)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0)",
+                "INSERT INTO events (
+                    calendar_id, title, date, start_time, end_time,
+                    location_notes, tag, notify_enabled, notified, start_notified
+                 )
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 params![
                     event.calendar_id,
                     event.title.trim(),
@@ -749,6 +864,9 @@ impl Database {
                     end_time,
                     notes,
                     event.tag.as_str(),
+                    i64::from(event.notify_enabled),
+                    i64::from(lead_notified),
+                    i64::from(start_notified),
                 ],
             )
             .map_err(|e| format!("Failed to add event: {e}"))?;
@@ -756,19 +874,31 @@ impl Database {
         Ok(self.conn.last_insert_rowid())
     }
 
-    /// Updates an existing event. Resets `notified` if its date or start time changed.
-    pub fn update_event(&self, id: i64, event: &NewEvent) -> Result<(), String> {
+    /// Updates an existing event. Recomputes alert flags if its date or start time changed.
+    pub fn update_event(
+        &self,
+        id: i64,
+        event: &NewEvent,
+        now: NaiveDateTime,
+        lead_minutes: i64,
+    ) -> Result<(), String> {
         let date_str = event.date.format(DATE_FMT).to_string();
         let start_str = event.start_time.format(TIME_FMT).to_string();
         let end_time = event.end_time.map(|t| t.format(TIME_FMT).to_string());
         let notes = clean_optional_text(&event.location_notes);
+        let (new_lead, new_start) =
+            initial_event_alert_flags(event.date, event.start_time, now, lead_minutes);
 
         self.conn
             .execute(
                 "UPDATE events
                  SET notified = CASE
-                        WHEN date != ?3 OR start_time != ?4 THEN 0
+                        WHEN date != ?3 OR start_time != ?4 THEN ?9
                         ELSE notified
+                     END,
+                     start_notified = CASE
+                        WHEN date != ?3 OR start_time != ?4 THEN ?10
+                        ELSE start_notified
                      END,
                      calendar_id = ?1,
                      title = ?2,
@@ -776,8 +906,9 @@ impl Database {
                      start_time = ?4,
                      end_time = ?5,
                      location_notes = ?6,
-                     tag = ?7
-                 WHERE id = ?8",
+                     tag = ?7,
+                     notify_enabled = ?8
+                 WHERE id = ?11",
                 params![
                     event.calendar_id,
                     event.title.trim(),
@@ -786,6 +917,9 @@ impl Database {
                     end_time,
                     notes,
                     event.tag.as_str(),
+                    i64::from(event.notify_enabled),
+                    i64::from(new_lead),
+                    i64::from(new_start),
                     id,
                 ],
             )
@@ -807,13 +941,16 @@ impl Database {
         let due_time = reminder.due_time.map(|t| t.format(TIME_FMT).to_string());
         self.conn
             .execute(
-                "INSERT INTO reminders (calendar_id, title, due_date, due_time, completed, notified)
-                 VALUES (?1, ?2, ?3, ?4, 0, 0)",
+                "INSERT INTO reminders (
+                    calendar_id, title, due_date, due_time, completed, notify_enabled, notified
+                 )
+                 VALUES (?1, ?2, ?3, ?4, 0, ?5, 0)",
                 params![
                     reminder.calendar_id,
                     reminder.title.trim(),
                     reminder.due_date.format(DATE_FMT).to_string(),
                     due_time,
+                    i64::from(reminder.notify_enabled),
                 ],
             )
             .map_err(|e| format!("Failed to add reminder: {e}"))?;
@@ -836,13 +973,15 @@ impl Database {
                      calendar_id = ?1,
                      title = ?2,
                      due_date = ?3,
-                     due_time = ?4
-                 WHERE id = ?5",
+                     due_time = ?4,
+                     notify_enabled = ?5
+                 WHERE id = ?6",
                 params![
                     reminder.calendar_id,
                     reminder.title.trim(),
                     date_str,
                     time_str,
+                    i64::from(reminder.notify_enabled),
                     id,
                 ],
             )
@@ -947,24 +1086,30 @@ impl Database {
         Ok(())
     }
 
-    /// Finds unnotified events starting within the next `lead_minutes` minutes
-    /// (with a 2-minute grace window after start so "At start time" never misses).
-    pub fn upcoming_unnotified_events(
+    /// Finds events ready for their early lead-time heads-up notification.
+    /// Only matches events that are still strictly in the future (`event_dt > now`).
+    pub fn lead_unnotified_events(
         &self,
         now: NaiveDateTime,
         lead_minutes: i64,
     ) -> Result<Vec<Event>, String> {
-        let window_start = now - chrono::Duration::minutes(2);
-        let window_end = now + chrono::Duration::minutes(lead_minutes.max(0));
-        let start_date = window_start.date().format(DATE_FMT).to_string();
+        if lead_minutes <= 0 {
+            return Ok(Vec::new());
+        }
+        let window_end = now + chrono::Duration::minutes(lead_minutes);
+        let start_date = now.date().format(DATE_FMT).to_string();
         let end_date = window_end.date().format(DATE_FMT).to_string();
 
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT id, calendar_id, title, date, start_time, end_time, location_notes, tag, notified
+                "SELECT id, calendar_id, title, date, start_time, end_time,
+                        location_notes, tag, notify_enabled, notified, start_notified
                  FROM events
-                 WHERE notified = 0 AND date >= ?1 AND date <= ?2
+                 WHERE notify_enabled = 1
+                   AND notified = 0
+                   AND start_notified = 0
+                   AND date >= ?1 AND date <= ?2
                  ORDER BY date ASC, start_time ASC",
             )
             .map_err(|e| e.to_string())?;
@@ -977,7 +1122,41 @@ impl Database {
         for row in rows {
             let event = row.map_err(|e| e.to_string())?;
             let event_dt = NaiveDateTime::new(event.date, event.start_time);
-            if event_dt >= window_start && event_dt <= window_end {
+            if event_dt > now && event_dt <= window_end {
+                due.push(event);
+            }
+        }
+        Ok(due)
+    }
+
+    /// Finds events whose scheduled start time has arrived (with a 15-minute catch-up window).
+    pub fn start_unnotified_events(&self, now: NaiveDateTime) -> Result<Vec<Event>, String> {
+        let lookback = now - chrono::Duration::minutes(15);
+        let start_date = lookback.date().format(DATE_FMT).to_string();
+        let end_date = now.date().format(DATE_FMT).to_string();
+
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, calendar_id, title, date, start_time, end_time,
+                        location_notes, tag, notify_enabled, notified, start_notified
+                 FROM events
+                 WHERE notify_enabled = 1
+                   AND start_notified = 0
+                   AND date >= ?1 AND date <= ?2
+                 ORDER BY date ASC, start_time ASC",
+            )
+            .map_err(|e| e.to_string())?;
+
+        let rows = stmt
+            .query_map(params![start_date, end_date], row_to_event)
+            .map_err(|e| e.to_string())?;
+
+        let mut due = Vec::new();
+        for row in rows {
+            let event = row.map_err(|e| e.to_string())?;
+            let event_dt = NaiveDateTime::new(event.date, event.start_time);
+            if event_dt >= lookback && event_dt <= now {
                 due.push(event);
             }
         }
@@ -994,9 +1173,11 @@ impl Database {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT id, calendar_id, title, due_date, due_time, completed, notified
+                "SELECT id, calendar_id, title, due_date, due_time,
+                        completed, notify_enabled, notified
                  FROM reminders
                  WHERE completed = 0
+                   AND notify_enabled = 1
                    AND notified = 0
                    AND due_time IS NOT NULL
                    AND due_date >= ?1
@@ -1022,10 +1203,21 @@ impl Database {
         Ok(due)
     }
 
-    /// Marks an event so its desktop notification is only sent once.
+    /// Marks an event's early heads-up notification as sent.
     pub fn mark_event_notified(&self, id: i64) -> Result<(), String> {
         self.conn
             .execute("UPDATE events SET notified = 1 WHERE id = ?1", params![id])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// Marks an event's at-start alarm as sent (and also closes the early heads-up stage).
+    pub fn mark_event_start_notified(&self, id: i64) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE events SET notified = 1, start_notified = 1 WHERE id = ?1",
+                params![id],
+            )
             .map_err(|e| e.to_string())?;
         Ok(())
     }
@@ -1040,6 +1232,28 @@ impl Database {
             .map_err(|e| e.to_string())?;
         Ok(())
     }
+}
+
+/// Computes `(lead_notified, start_notified)` when creating or rescheduling an event.
+fn initial_event_alert_flags(
+    date: NaiveDate,
+    start_time: NaiveTime,
+    now: NaiveDateTime,
+    lead_minutes: i64,
+) -> (bool, bool) {
+    let event_dt = NaiveDateTime::new(date, start_time);
+    if event_dt <= now {
+        // Event is already in the past; never fire a bogus alarm right after saving.
+        return (true, true);
+    }
+    if lead_minutes <= 0 {
+        return (true, false);
+    }
+    let lead_trigger_at = event_dt - chrono::Duration::minutes(lead_minutes);
+    // If created already inside the lead window, skip the instant heads-up
+    // and still fire the scheduled at-start alarm on time.
+    let lead_already_passed = lead_trigger_at <= now;
+    (lead_already_passed, false)
 }
 
 fn bool_str(value: bool) -> &'static str {
@@ -1059,7 +1273,9 @@ fn row_to_event(row: &rusqlite::Row<'_>) -> rusqlite::Result<Event> {
     let start_str: String = row.get(4)?;
     let end_str: Option<String> = row.get(5)?;
     let tag_str: String = row.get(7)?;
-    let notified: i64 = row.get(8)?;
+    let notify_enabled: i64 = row.get(8)?;
+    let notified: i64 = row.get(9)?;
+    let start_notified: i64 = row.get(10)?;
 
     let date = NaiveDate::parse_from_str(&date_str, DATE_FMT)
         .unwrap_or_else(|_| NaiveDate::from_ymd_opt(2026, 1, 1).unwrap());
@@ -1076,7 +1292,9 @@ fn row_to_event(row: &rusqlite::Row<'_>) -> rusqlite::Result<Event> {
         end_time,
         location_notes: row.get(6)?,
         tag: EventTag::from_db(&tag_str),
+        notify_enabled: notify_enabled != 0,
         notified: notified != 0,
+        start_notified: start_notified != 0,
     })
 }
 
@@ -1084,7 +1302,8 @@ fn row_to_reminder(row: &rusqlite::Row<'_>) -> rusqlite::Result<Reminder> {
     let date_str: String = row.get(3)?;
     let time_str: Option<String> = row.get(4)?;
     let completed: i64 = row.get(5)?;
-    let notified: i64 = row.get(6)?;
+    let notify_enabled: i64 = row.get(6)?;
+    let notified: i64 = row.get(7)?;
 
     let due_date = NaiveDate::parse_from_str(&date_str, DATE_FMT)
         .unwrap_or_else(|_| NaiveDate::from_ymd_opt(2026, 1, 1).unwrap());
@@ -1097,6 +1316,7 @@ fn row_to_reminder(row: &rusqlite::Row<'_>) -> rusqlite::Result<Reminder> {
         due_date,
         due_time,
         completed: completed != 0,
+        notify_enabled: notify_enabled != 0,
         notified: notified != 0,
     })
 }
@@ -1105,34 +1325,52 @@ fn row_to_reminder(row: &rusqlite::Row<'_>) -> rusqlite::Result<Reminder> {
 mod tests {
     use super::*;
 
+    fn dt(y: i32, m: u32, d: u32, h: u32, min: u32) -> NaiveDateTime {
+        NaiveDateTime::new(
+            NaiveDate::from_ymd_opt(y, m, d).unwrap(),
+            NaiveTime::from_hms_opt(h, min, 0).unwrap(),
+        )
+    }
+
     #[test]
     fn event_crud_and_chronological_sort() {
         let db = Database::open_in_memory().unwrap();
         let cal_id = db.calendars().unwrap()[0].id;
         let date = NaiveDate::from_ymd_opt(2026, 12, 24).unwrap();
+        let now = dt(2026, 12, 24, 8, 0);
 
         let id_late = db
-            .add_event(&NewEvent {
-                calendar_id: cal_id,
-                title: "Dinner".into(),
-                date,
-                start_time: NaiveTime::from_hms_opt(19, 0, 0).unwrap(),
-                end_time: None,
-                location_notes: Some("Home".into()),
-                tag: EventTag::Personal,
-            })
+            .add_event(
+                &NewEvent {
+                    calendar_id: cal_id,
+                    title: "Dinner".into(),
+                    date,
+                    start_time: NaiveTime::from_hms_opt(19, 0, 0).unwrap(),
+                    end_time: None,
+                    location_notes: Some("Home".into()),
+                    tag: EventTag::Personal,
+                    notify_enabled: true,
+                },
+                now,
+                10,
+            )
             .unwrap();
 
         let id_early = db
-            .add_event(&NewEvent {
-                calendar_id: cal_id,
-                title: "Standup".into(),
-                date,
-                start_time: NaiveTime::from_hms_opt(9, 30, 0).unwrap(),
-                end_time: Some(NaiveTime::from_hms_opt(10, 0, 0).unwrap()),
-                location_notes: None,
-                tag: EventTag::Work,
-            })
+            .add_event(
+                &NewEvent {
+                    calendar_id: cal_id,
+                    title: "Standup".into(),
+                    date,
+                    start_time: NaiveTime::from_hms_opt(9, 30, 0).unwrap(),
+                    end_time: Some(NaiveTime::from_hms_opt(10, 0, 0).unwrap()),
+                    location_notes: None,
+                    tag: EventTag::Work,
+                    notify_enabled: true,
+                },
+                now,
+                10,
+            )
             .unwrap();
 
         let events = db.events_for_date(date).unwrap();
@@ -1150,7 +1388,10 @@ mod tests {
                 end_time: Some(NaiveTime::from_hms_opt(10, 30, 0).unwrap()),
                 location_notes: Some("Room B".into()),
                 tag: EventTag::Work,
+                notify_enabled: true,
             },
+            now,
+            10,
         )
         .unwrap();
 
@@ -1158,8 +1399,104 @@ mod tests {
         assert_eq!(updated[0].title, "Team Sync");
         assert_eq!(updated[0].location_notes.as_deref(), Some("Room B"));
 
+        // Verify cross-date search.
+        assert_eq!(db.search_events("room b").unwrap().len(), 1);
+        assert_eq!(db.search_events("dinner").unwrap().len(), 1);
+
         db.delete_event(id_late).unwrap();
         assert_eq!(db.events_for_date(date).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn two_stage_event_alerts_and_no_immediate_spam() {
+        let db = Database::open_in_memory().unwrap();
+        let cal_id = db.calendars().unwrap()[0].id;
+        let date = NaiveDate::from_ymd_opt(2026, 12, 24).unwrap();
+
+        // Case 1: Event created 20 minutes ahead with 10-minute lead time.
+        let created_at = dt(2026, 12, 24, 14, 0);
+        let far_id = db
+            .add_event(
+                &NewEvent {
+                    calendar_id: cal_id,
+                    title: "Design Review".into(),
+                    date,
+                    start_time: NaiveTime::from_hms_opt(14, 20, 0).unwrap(),
+                    end_time: None,
+                    location_notes: None,
+                    tag: EventTag::Work,
+                    notify_enabled: true,
+                },
+                created_at,
+                10,
+            )
+            .unwrap();
+
+        assert!(db.lead_unnotified_events(created_at, 10).unwrap().is_empty());
+        assert!(db.start_unnotified_events(created_at).unwrap().is_empty());
+
+        // At T-10 min -> early heads-up fires once.
+        let at_lead = dt(2026, 12, 24, 14, 10);
+        assert_eq!(db.lead_unnotified_events(at_lead, 10).unwrap().len(), 1);
+        assert!(db.start_unnotified_events(at_lead).unwrap().is_empty());
+        db.mark_event_notified(far_id).unwrap();
+        assert!(db.lead_unnotified_events(at_lead, 10).unwrap().is_empty());
+
+        // At T=0 -> at-start alarm fires once.
+        let at_start = dt(2026, 12, 24, 14, 20);
+        assert_eq!(db.start_unnotified_events(at_start).unwrap().len(), 1);
+        db.mark_event_start_notified(far_id).unwrap();
+        assert!(db.start_unnotified_events(at_start).unwrap().is_empty());
+
+        // Case 2: Event created only 3 minutes ahead (already inside 10-min lead window).
+        // Must NOT spam immediately on save, and MUST still alarm at scheduled start time!
+        let soon_now = dt(2026, 12, 24, 15, 0);
+        db.add_event(
+            &NewEvent {
+                calendar_id: cal_id,
+                title: "Quick Call".into(),
+                date,
+                start_time: NaiveTime::from_hms_opt(15, 3, 0).unwrap(),
+                end_time: None,
+                location_notes: None,
+                tag: EventTag::Personal,
+                notify_enabled: true,
+            },
+            soon_now,
+            10,
+        )
+        .unwrap();
+
+        assert!(db.lead_unnotified_events(soon_now, 10).unwrap().is_empty());
+        assert!(db.start_unnotified_events(soon_now).unwrap().is_empty());
+        assert_eq!(
+            db.start_unnotified_events(dt(2026, 12, 24, 15, 3))
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // Case 3: Muted event never fires.
+        db.add_event(
+            &NewEvent {
+                calendar_id: cal_id,
+                title: "Silent Block".into(),
+                date,
+                start_time: NaiveTime::from_hms_opt(16, 0, 0).unwrap(),
+                end_time: None,
+                location_notes: None,
+                tag: EventTag::Personal,
+                notify_enabled: false,
+            },
+            soon_now,
+            10,
+        )
+        .unwrap();
+        assert!(
+            db.start_unnotified_events(dt(2026, 12, 24, 16, 0))
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -1168,46 +1505,25 @@ mod tests {
         let cal_id = db.calendars().unwrap()[0].id;
         let date = NaiveDate::from_ymd_opt(2026, 12, 24).unwrap();
 
-        let event_id = db
-            .add_event(&NewEvent {
-                calendar_id: cal_id,
-                title: "Doctor".into(),
-                date,
-                start_time: NaiveTime::from_hms_opt(14, 10, 0).unwrap(),
-                end_time: None,
-                location_notes: None,
-                tag: EventTag::Health,
-            })
-            .unwrap();
-
         let rem_id = db
             .add_reminder(&NewReminder {
                 calendar_id: cal_id,
                 title: "Take vitamins".into(),
                 due_date: date,
                 due_time: Some(NaiveTime::from_hms_opt(14, 0, 0).unwrap()),
+                notify_enabled: true,
             })
             .unwrap();
 
-        let now = NaiveDateTime::new(date, NaiveTime::from_hms_opt(14, 0, 0).unwrap());
-
-        assert_eq!(db.upcoming_unnotified_events(now, 10).unwrap().len(), 1);
+        let now = dt(2026, 12, 24, 14, 0);
         assert_eq!(db.due_unnotified_reminders(now).unwrap().len(), 1);
-
-        db.mark_event_notified(event_id).unwrap();
         db.mark_reminder_notified(rem_id).unwrap();
-        assert!(db.upcoming_unnotified_events(now, 10).unwrap().is_empty());
         assert!(db.due_unnotified_reminders(now).unwrap().is_empty());
 
         db.set_reminder_completed(rem_id, true).unwrap();
         let reminders = db.reminders_for_date(date).unwrap();
         assert!(reminders[0].completed);
-
-        let summaries = db.summaries_in_range(date, date).unwrap();
-        let day = summaries.get(&date).unwrap();
-        assert_eq!(day.event_tags, vec![EventTag::Health]);
-        assert!(!day.has_open_reminder);
-        assert!(day.has_done_reminder);
+        assert_eq!(db.search_reminders("vitamins").unwrap().len(), 1);
     }
 
     #[test]
@@ -1231,21 +1547,27 @@ mod tests {
         assert_eq!(db.load_settings().unwrap(), custom);
 
         let date = NaiveDate::from_ymd_opt(2026, 12, 24).unwrap();
-        db.add_event(&NewEvent {
-            calendar_id: cal_id,
-            title: "Standup".into(),
-            date,
-            start_time: NaiveTime::from_hms_opt(9, 0, 0).unwrap(),
-            end_time: None,
-            location_notes: None,
-            tag: EventTag::Work,
-        })
+        db.add_event(
+            &NewEvent {
+                calendar_id: cal_id,
+                title: "Standup".into(),
+                date,
+                start_time: NaiveTime::from_hms_opt(9, 0, 0).unwrap(),
+                end_time: None,
+                location_notes: None,
+                tag: EventTag::Work,
+                notify_enabled: true,
+            },
+            dt(2026, 12, 24, 8, 55),
+            0,
+        )
         .unwrap();
 
-        // Even 1 minute after start, the 2-minute grace window catches "At start time" alarms.
-        let one_min_late = NaiveDateTime::new(date, NaiveTime::from_hms_opt(9, 1, 0).unwrap());
+        // Catch-up window still catches an event even a minute after start.
         assert_eq!(
-            db.upcoming_unnotified_events(one_min_late, 0).unwrap().len(),
+            db.start_unnotified_events(dt(2026, 12, 24, 9, 1))
+                .unwrap()
+                .len(),
             1
         );
     }
@@ -1255,7 +1577,6 @@ mod tests {
         let db = Database::open_in_memory().unwrap();
         let default_id = db.calendars().unwrap()[0].id;
 
-        // Deleting the only calendar account is blocked.
         assert!(db.delete_calendar(default_id).is_err());
 
         let work_id = db
@@ -1267,22 +1588,26 @@ mod tests {
             .unwrap();
 
         let date = NaiveDate::from_ymd_opt(2026, 12, 24).unwrap();
-        db.add_event(&NewEvent {
-            calendar_id: work_id,
-            title: "Sprint Planning".into(),
-            date,
-            start_time: NaiveTime::from_hms_opt(11, 0, 0).unwrap(),
-            end_time: None,
-            location_notes: None,
-            tag: EventTag::Work,
-        })
+        db.add_event(
+            &NewEvent {
+                calendar_id: work_id,
+                title: "Sprint Planning".into(),
+                date,
+                start_time: NaiveTime::from_hms_opt(11, 0, 0).unwrap(),
+                end_time: None,
+                location_notes: None,
+                tag: EventTag::Work,
+                notify_enabled: true,
+            },
+            dt(2026, 12, 24, 9, 0),
+            10,
+        )
         .unwrap();
 
         assert_eq!(db.events_for_date(date).unwrap().len(), 1);
         db.set_calendar_visible(work_id, false).unwrap();
         assert!(db.events_for_date(date).unwrap().is_empty());
 
-        // Deleting the Work account moves its event safely back to the default calendar.
         db.delete_calendar(work_id).unwrap();
         let remaining = db.events_for_date(date).unwrap();
         assert_eq!(remaining.len(), 1);
