@@ -1,0 +1,20 @@
+# Rust build artifacts
+/target/
+
+# Local SQLite database files
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# Environment files
+.env
+.env.*
+
+# Editor backup and swap files
+*~
+*.swp
+*.swo
+.vscode/
+.idea/
+.DS_Store

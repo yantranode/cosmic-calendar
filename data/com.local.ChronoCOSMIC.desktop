@@ -1,0 +1,12 @@
+[Desktop Entry]
+Name=ChronoCOSMIC
+GenericName=Calendar
+Comment=A minimalist native calendar and reminder app for COSMIC
+Exec=chronocosmic
+Icon=com.local.ChronoCOSMIC
+Terminal=false
+Type=Application
+Categories=Office;Calendar;
+Keywords=calendar;events;reminders;tasks;schedule;agenda;cosmic;
+StartupWMClass=com.local.ChronoCOSMIC
+StartupNotify=true

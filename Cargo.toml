@@ -1,0 +1,31 @@
+[package]
+name = "chronocosmic"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "A minimalist native desktop calendar app for Pop!_OS COSMIC with local SQLite storage."
+
+[dependencies]
+# Native Pop!_OS COSMIC GUI toolkit (built on iced)
+libcosmic = { git = "https://github.com/pop-os/libcosmic.git", default-features = false, features = [
+    "dbus-config",
+    "tokio",
+    "winit",
+    "wgpu",
+    "wayland",
+] }
+
+# Date and time handling for calendar math, scheduling, and formatting
+chrono = { version = "0.4", features = ["serde"] }
+
+# Local SQLite database with SQLite compiled directly in (no system libsqlite needed)
+rusqlite = { version = "0.35", features = ["bundled"] }
+
+# Standard XDG/Linux directory paths (~/.local/share/chronocosmic/)
+directories = "6.0"
+
+# Native Linux desktop notifications over D-Bus (pure Rust zbus backend by default)
+notify-rust = "4"
+
+# Async runtime used by libcosmic subscriptions and background work
+tokio = { version = "1", features = ["time"] }

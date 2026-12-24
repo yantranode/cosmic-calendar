@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="tileBg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#27314A"/>
+      <stop offset="100%" stop-color="#161C2C"/>
+    </linearGradient>
+    <linearGradient id="headerBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#14B8A6"/>
+      <stop offset="100%" stop-color="#22D3EE"/>
+    </linearGradient>
+    <clipPath id="tileClip">
+      <rect x="10" y="10" width="108" height="108" rx="26"/>
+    </clipPath>
+  </defs>
+
+  <!-- Rounded-square tile with deep slate/indigo gradient -->
+  <rect x="10" y="10" width="108" height="108" rx="26" fill="url(#tileBg)"/>
+
+  <!-- Crisp COSMIC teal/cyan header bar clipped to the tile -->
+  <g clip-path="url(#tileClip)">
+    <rect x="10" y="10" width="108" height="30" fill="url(#headerBar)"/>
+  </g>
+
+  <!-- Subtle outer ring so the icon stays distinct on dark and light surfaces -->
+  <rect x="10.75" y="10.75" width="106.5" height="106.5" rx="25.25" fill="none" stroke="#475569" stroke-opacity="0.55" stroke-width="1.5"/>
+
+  <!-- Minimalist header binding pills -->
+  <rect x="34" y="21" width="16" height="8" rx="4" fill="#0F172A" fill-opacity="0.32"/>
+  <rect x="78" y="21" width="16" height="8" rx="4" fill="#0F172A" fill-opacity="0.32"/>
+
+  <!-- Clean 4x3 calendar grid (high contrast for 16px dock & 128px launcher) -->
+  <!-- Row 1 -->
+  <rect x="26" y="54" width="14" height="12" rx="4" fill="#475569"/>
+  <rect x="46" y="54" width="14" height="12" rx="4" fill="#475569"/>
+  <rect x="68" y="54" width="14" height="12" rx="4" fill="#475569"/>
+  <rect x="88" y="54" width="14" height="12" rx="4" fill="#475569"/>
+
+  <!-- Row 2 with highlighted "Today" pill -->
+  <rect x="26" y="72" width="14" height="12" rx="4" fill="#475569"/>
+  <rect x="45" y="71" width="22" height="14" rx="7" fill="url(#headerBar)"/>
+  <circle cx="56" cy="78" r="2.75" fill="#F8FAFC"/>
+  <rect x="72" y="72" width="12" height="12" rx="4" fill="#475569"/>
+  <rect x="88" y="72" width="14" height="12" rx="4" fill="#64748B"/>
+
+  <!-- Row 3 -->
+  <rect x="26" y="90" width="14" height="12" rx="4" fill="#64748B"/>
+  <rect x="46" y="90" width="14" height="12" rx="4" fill="#475569"/>
+  <rect x="68" y="90" width="14" height="12" rx="4" fill="#475569"/>
+  <rect x="88" y="90" width="14" height="12" rx="4" fill="#334155"/>
+</svg>
